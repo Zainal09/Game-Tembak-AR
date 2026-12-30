@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Game Tembak AR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#101c18;color:#eef5e6;font:600 15px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+button{font:inherit;color:inherit;background:#101c18aa;border:2px solid #eef5e688;border-radius:10px;padding:10px 14px}
+.fire{position:fixed;bottom:22%;width:84px;height:84px;border-radius:50%;background:#e8481fbb;z-index:2}
+#l{left:calc(18px + env(safe-area-inset-left))}#r{right:calc(18px + env(safe-area-inset-right))}
+#guns{position:fixed;bottom:10px;left:0;right:0;display:flex;gap:6px;justify-content:center;z-index:2}
+#guns .on{background:#ffc53d;color:#101c18}
+#hud{position:fixed;top:10px;left:16px;right:16px;display:flex;justify-content:space-between;text-shadow:0 1px 3px #000;z-index:2}
+#reload{position:fixed;right:16px;top:44px;z-index:2}
+#start{position:fixed;inset:0;z-index:3;background:#101c18;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px}
+#go{background:#ffc53d;color:#101c18;font-size:18px}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="hud"><span id="score"></span><span id="ammo"></span></div>
+<button id="reload">Isi ulang</button>
+<button class="fire" id="l">Tembak</button>
+<button class="fire" id="r">Tembak</button>
+<div id="guns"></div>
+<div id="start">
+<h1>Game Tembak AR</h1>
+<p id="msg">Putar HP ke posisi mendatar. Main bersama teman yang sudah setuju jadi target.</p>
+<button id="go">Mulai main</button>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),c=$('c'),x=c.getContext('2d');
+// dmg = kerusakan, rate = jeda antar peluru (ms), mag = isi magasin
+const GUNS={AK:{dmg:34,rate:140,mag:30,f:110},M4:{dmg:26,rate:100,mag:30,f:160},SMG:{dmg:17,rate:65,mag:40,f:240},Sniper:{dmg:100,rate:1100,mag:5,f:70}};
+let gun='AK',ammo=30,score=0,targets=[],model,last=0,hold=0,busy=false,flash=0,note='',noteT=0,audio,nextId=1;
+
+function hud(){$('score').textContent='Skor '+score;$('ammo').textContent=gun+'  '+(busy?'mengisi…':ammo+'/'+GUNS[gun].mag)}
+for(const n in GUNS){const b=document.createElement('button');b.textContent=n;b.className=n===gun?'on':'';
+ b.onclick=()=>{if(busy)return;gun=n;ammo=GUNS[n].mag;[...$('guns').children].forEach(e=>e.className=e===b?'on':'');hud()};$('guns').append(b)}
+function reload(){if(busy)return;busy=true;hud();setTimeout(()=>{busy=false;ammo=GUNS[gun].mag;hud()},1400)}
+$('reload').onclick=reload;
+
+function sound(f){const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+ o.type='sawtooth';o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(30,t+.12);
+ g.gain.setValueAtTime(.3,t);g.gain.exponentialRampToValueAtTime(.001,t+.12);o.connect(g).connect(audio.destination);o.start();o.stop(t+.12)}
+
+// kotak video -> koordinat layar (mengikuti object-fit: cover)
+function toScreen([bx,by,bw,bh]){const s=Math.max(c.width/v.videoWidth,c.height/v.videoHeight);
+ return[bx*s+(c.width-v.videoWidth*s)/2,by*s+(c.height-v.videoHeight*s)/2,bw*s,bh*s]}
+
+function shoot(){const g=GUNS[gun],now=performance.now();
+ if(busy||now-last<g.rate)return;if(!ammo)return reload();
+ last=now;ammo--;flash=now+50;sound(g.f);navigator.vibrate&&navigator.vibrate(30);
+ const cx=c.width/2,cy=c.height/2;
+ const t=targets.find(t=>{const[a,b,w,h]=toScreen(t.box);return t.hp>0&&cx>a&&cx<a+w&&cy>b&&cy<b+h});
+ if(t){const[,b,,h]=toScreen(t.box),head=cy<b+h*.2;t.hp-=g.dmg*(head?2:1);note=head?'Kena kepala!':'Kena!';
+  if(t.hp<=0){score+=head?150:100;note='Target tumbang';t.dead=now}noteT=now+600}
+ hud();if(!ammo)reload()}
+
+for(const id of['l','r']){const b=$(id);let timer;
+ const stop=()=>{clearInterval(timer)};
+ b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);stop();shoot();if(gun!=='Sniper')timer=setInterval(shoot,20)};
+ b.onpointerup=b.onpointercancel=b.onlostpointercapture=stop}
+
+const iou=(a,b)=>{const w=Math.max(0,Math.min(a[0]+a[2],b[0]+b[2])-Math.max(a[0],b[0])),h=Math.max(0,Math.min(a[1]+a[3],b[1]+b[3])-Math.max(a[1],b[1]));return w*h/(a[2]*a[3]+b[2]*b[3]-w*h||1)};
+
+async function detect(){
+ const found=(await model.detect(v,8,.5)).filter(p=>p.class==='person'),now=performance.now(),old=[...targets];
+ targets=found.map(p=>{let i=old.findIndex(o=>iou(o.box,p.bbox)>.25);
+  const t=i<0?{id:nextId++,hp:100}:old.splice(i,1)[0];
+  if(t.dead&&now-t.dead>3000){t.hp=100;t.dead=0}
+  t.box=p.bbox;t.seen=now;return t});
+ targets.push(...old.filter(o=>now-o.seen<700));
+ setTimeout(detect,60)}
+
+function draw(){const now=performance.now();c.width=innerWidth;c.height=innerHeight;
+ const cx=c.width/2,cy=c.height/2;
+ for(const t of targets){const[a,b,w,h]=toScreen(t.box),col=t.hp>0?'#ffc53d':'#999';
+  x.strokeStyle=x.fillStyle=col;x.lineWidth=3;x.strokeRect(a,b,w,h);
+  x.fillRect(a,b-9,w*Math.max(0,t.hp)/100,6);x.fillText(t.hp>0?'Musuh '+t.id:'Tumbang',a,b-14)}
+ x.strokeStyle='#7dff9a';x.lineWidth=2;x.beginPath();x.arc(cx,cy,34,0,7);
+ x.moveTo(cx-50,cy);x.lineTo(cx-8,cy);x.moveTo(cx+8,cy);x.lineTo(cx+50,cy);
+ x.moveTo(cx,cy-50);x.lineTo(cx,cy-8);x.moveTo(cx,cy+8);x.lineTo(cx,cy+50);x.stroke();
+ if(now<flash){x.fillStyle='#ffc53d55';x.beginPath();x.arc(cx,cy,60,0,7);x.fill()}
+ if(now<noteT){x.fillStyle='#fff';x.font='bold 22px system-ui';x.textAlign='center';x.fillText(note,cx,cy-70);x.textAlign='left'}
+ x.font='14px system-ui';requestAnimationFrame(draw)}
+
+$('go').onclick=async()=>{const m=$('msg');$('go').disabled=true;
+ try{audio=new AudioContext();m.textContent='Membuka kamera…';
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});await v.play();
+  m.textContent='Memuat pendeteksi orang…';model=await cocoSsd.load({base:'lite_mobilenet_v2'});
+  $('start').remove();hud();draw();detect()}
+ catch(e){m.textContent='Gagal memulai. Pastikan halaman dibuka lewat https, izin kamera diberikan, dan internet aktif. ('+e.message+')';$('go').disabled=false}};
+</script>
+</body>
+</html>
